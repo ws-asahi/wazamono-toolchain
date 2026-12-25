@@ -99,7 +99,7 @@ jobs:
             wazamono-toolchain ${{ github.ref_name }}
 
             - avr-gcc / binutils / avr-libc: versions.env 参照
-            - avrdude: avrdudes/avrdude 公式バイナリの正規化再パッケージ（無改変）
+            - avrdude: avrdudes/avrdude 公式バイナリの正規化再パッケージ（無改変、Windows は MinGW 版）
             - tools-fragment.json をパッケージインデックスの tools セクションに転記すること
 
 # --- Phase 2 追加予定（コメントで温存） ---------------------------------

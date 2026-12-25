@@ -20,13 +20,16 @@ WazamonoCore（Arduinoボードマネージャー配布）用ツールチェー�
 
 | host | avr-gcc | avrdude | 状態 |
 |---|---|---|---|
-| x86_64-mingw32 | 自前ビルド（カナディアンクロス） | 公式 windows-x64 (MSVC) | Phase 1 |
+| x86_64-mingw32 | 自前ビルド（カナディアンクロス） | 公式 windows_mingw-x64 (MinGW) | Phase 1 |
 | x86_64-pc-linux-gnu | 自前ビルド（ネイティブ） | 公式 Linux_64bit | Phase 1 |
 | aarch64-linux-gnu | 自前ビルド | 公式 Linux_ARM64 | Phase 2 |
 | x86_64-apple-darwin | 自前ビルド（ネイティブ, macos-15-intel） | 公式 macOS_64bit | release-macos.yml |
 | arm64-apple-darwin | 自前ビルド（ネイティブ, macos-15） | 公式 macOS_64bit（Rosetta 2） | release-macos.yml |
 
 Windows ARM64 はボードマネージャーが x86_64-mingw32 を選択し x64 エミュレーションで動作。
+
+Windows 版 avrdude に MSVC 版（`windows-x64.zip`）を使わないこと。USB 複合デバイスの
+書き込み装置（PICkit 5 など）を扱えない（avrdude #968）。
 
 ## macOS 版の追加手順（既存リリースへの追記）
 
@@ -35,7 +38,7 @@ Linux/Windows 版を公開済みのリリースに macOS 版 avr-gcc を後か�
 `release-macos.yml` を手動実行する。
 
 1. Actions → **release-macos** → Run workflow。`release_tag` に追加先の既存タグ
-   （例: `tools-15.2.0-wazamono2`）を指定。`versions.env` から導かれるタグ名と
+   （例: `tools-15.2.0-wazamono3`）を指定。`versions.env` から導かれるタグ名と
    一致しない場合はビルド前に失敗する。
 2. 完了するとリリースに `avr-gcc-<ver>-<rev>-{x86_64,arm64}-apple-darwin.tar.gz` と
    `checksums-darwin.txt` / `tools-fragment-darwin.json` が追加される

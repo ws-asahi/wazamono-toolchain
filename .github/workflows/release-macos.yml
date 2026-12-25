@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "追加先の既存リリースタグ (例: tools-15.2.0-wazamono2)"
+        description: "追加先の既存リリースタグ (例: tools-15.2.0-wazamono3)"
         required: true
         type: string
       upload:

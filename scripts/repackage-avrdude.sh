@@ -25,8 +25,9 @@ mkdir -p "$OUT"
 # 形式: <公式アセット名>|<host文字列(複数は空白区切り)>|<SHA256変数名>
 # macOSはx86_64バイナリ1本のみ提供 → arm64はRosetta 2実行前提で同一アーカイブを
 # 両hostに割り当てる（gen-index-fragment.py側でhostごとにエントリ化）
+# Windows は MinGW 版。MSVC 版は USB 複合デバイス(PICkit 5 など)を扱えない(avrdude #968)
 ASSETS=(
-  "avrdude-v${AVRDUDE_VERSION}-windows-x64.zip|x86_64-mingw32|AVRDUDE_SHA256_WINDOWS_X64"
+  "avrdude-v${AVRDUDE_VERSION}-windows_mingw-x64.zip|x86_64-mingw32|AVRDUDE_SHA256_WINDOWS_MINGW_X64"
   "avrdude_v${AVRDUDE_VERSION}_Linux_64bit.tar.gz|x86_64-pc-linux-gnu|AVRDUDE_SHA256_LINUX_64BIT"
   "avrdude_v${AVRDUDE_VERSION}_Linux_ARM64.tar.gz|aarch64-linux-gnu|AVRDUDE_SHA256_LINUX_ARM64"
   "avrdude_v${AVRDUDE_VERSION}_macOS_64bit.tar.gz|x86_64-apple-darwin arm64-apple-darwin|AVRDUDE_SHA256_MACOS_64BIT"
@@ -58,8 +59,13 @@ for entry in "${ASSETS[@]}"; do
   [ -n "$bin" ]  || { echo "FAIL: avrdude binary not found in $asset"; find "$x" -type f; exit 1; }
   [ -n "$conf" ] || { echo "FAIL: avrdude.conf not found in $asset"; find "$x" -type f; exit 1; }
 
-  # DUパーツ定義の存在確認（8.1標準confに収録済みであることの検証）
+  # DUパーツ定義の存在確認（標準confに収録済みであることの検証）
   grep -q "AVR64DU32" "$conf" || { echo "FAIL: avrdude.conf lacks AVR64DU32 part"; exit 1; }
+
+  # Windows 版が本家 libusb-1.0 入り(MinGW 版)であることの検証
+  case $bin in
+    *.exe) grep -aq "LIBUSB_DEBUG" "$bin" || { echo "FAIL: $asset is not a libusb-1.0 (MinGW) build"; exit 1; } ;;
+  esac
 
   stage="$WORK/stage-$asset/$TOP"
   mkdir -p "$stage/bin" "$stage/etc"
