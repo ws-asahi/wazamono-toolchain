@@ -30,6 +30,9 @@ KNOWN_HOSTS = [
     "arm-linux-gnueabihf",
     "x86_64-apple-darwin",
     "arm64-apple-darwin",
+    # arduino-cli / Arduino IDE には無い host 文字列。Linux/arm64 とは一致しない
+    # ので既存環境のインストールには影響しない(Android 用 IDE が自前で参照する)。
+    "aarch64-linux-android",
 ]
 
 def parse_name(fname: str):

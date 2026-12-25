@@ -1,0 +1,142 @@
+# wazamono-toolchain : Android (arm64) 版 avr-gcc の追加ビルド
+#
+# release-macos.yml と同じ「既存リリースへの追記のみ」のワークフロー。
+# 既存のアーカイブとチェックサムは変更しない。
+#
+# トリガ: 手動実行(workflow_dispatch)。release_tag に追加先の既存タグを指定。
+#   追加先のリリース(下書きでもよい)に Linux 版 avr-gcc があること。これを
+#   カナディアンクロスのビルド用コンパイラと、生成コードの比較基準に使う。
+# 生成物:
+#   avr-gcc-<ver>-<rev>-aarch64-linux-android.tar.gz   (Android NDK でビルド)
+#   checksums-android.txt / tools-fragment-android.json
+#
+# 利用側の注意:
+#   - Android には /tmp が無い。TMPDIR に書き込み可能なディレクトリを指定すること
+#   - avrdude は含まない(公式の Android 版が無い)
+name: release-android
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "追加先の既存リリースタグ (例: tools-15.2.0-wazamono3)"
+        required: true
+        type: string
+      upload:
+        description: "既存リリースへアセットをアップロードする (false ならビルド+Artifacts のみ)"
+        required: false
+        type: boolean
+        default: true
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+
+jobs:
+  build-avr-gcc-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 320
+    permissions:
+      contents: write   # 下書きリリースのアセットを読むために必要
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify versions.env matches the target release tag
+        run: |
+          source versions.env
+          expected="tools-${GCC_VERSION}-${PKG_REV}"
+          [ "$expected" = "$RELEASE_TAG" ] || {
+            echo "versions.env yields '$expected' but release_tag is '$RELEASE_TAG'"; exit 1; }
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential texinfo flex bison
+
+      - name: Fetch the Linux avr-gcc of the same release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/dl build/prefix-native
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'avr-gcc-*-x86_64-pc-linux-gnu.tar.gz' --dir build/dl
+          tar -xzf build/dl/avr-gcc-*-x86_64-pc-linux-gnu.tar.gz \
+            -C build/prefix-native --strip-components=1
+          build/prefix-native/bin/avr-gcc --version | head -1
+
+      - name: Build canadian cross (aarch64-linux-android)
+        run: bash scripts/build-avr-gcc.sh android-arm64
+
+      - name: Package
+        run: bash scripts/package-avr-gcc.sh build/prefix-android-arm64 aarch64-linux-android
+
+      - name: Build reference objects with the Linux avr-gcc
+        run: sh scripts/smoke-avr-gcc.sh "$PWD/build/prefix-native" "$PWD/smoke-ref"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avr-gcc-android
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-ref
+          path: smoke-ref/*.hex
+          if-no-files-found: error
+
+  # Android の linker64 / bionic を持つコンテナを arm64 ランナー上で動かし、
+  # 実際に起動・LTO コンパイルして Linux 版と同じコードが出ることを確認する
+  test-android:
+    needs: build-avr-gcc-android
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - name: Run on bionic
+        run: |
+          mkdir -p t/gcc t/out
+          tar -xzf dl/avr-gcc-android/*.tar.gz -C t/gcc --strip-components=1
+          cp scripts/smoke-avr-gcc.sh t/
+          chmod -R a+rwX t
+          docker run --rm -v "$PWD/t:/data/t" -e TMPDIR=/data/t/out \
+            --entrypoint /system/bin/sh termux/termux-docker:aarch64 \
+            /data/t/smoke-avr-gcc.sh /data/t/gcc /data/t/out
+          for f in dl/smoke-ref/*.hex; do
+            cmp "$f" "t/out/$(basename "$f")"
+            echo "OK: $(basename "$f") is identical to the Linux build"
+          done
+
+  publish:
+    needs: [build-avr-gcc-android, test-android]
+    if: ${{ inputs.upload }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: avr-gcc-android
+          path: dist
+
+      - name: Generate checksums and index fragment (android only)
+        run: |
+          (cd dist && sha256sum *.tar.gz > checksums-android.txt)
+          python3 scripts/gen-index-fragment.py \
+            --url-base "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" \
+            > dist/tools-fragment-android.json
+          cat dist/checksums-android.txt dist/tools-fragment-android.json
+
+      - name: Upload to the existing release (append only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # tar.gz は --clobber を付けない(同名アセットがあれば失敗させる)
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" dist/*.tar.gz
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            dist/checksums-android.txt dist/tools-fragment-android.json

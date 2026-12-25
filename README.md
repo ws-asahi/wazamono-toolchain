@@ -25,6 +25,7 @@ WazamonoCore（Arduinoボードマネージャー配布）用ツールチェー�
 | aarch64-linux-gnu | 自前ビルド | 公式 Linux_ARM64 | Phase 2 |
 | x86_64-apple-darwin | 自前ビルド（ネイティブ, macos-15-intel） | 公式 macOS_64bit | release-macos.yml |
 | arm64-apple-darwin | 自前ビルド（ネイティブ, macos-15） | 公式 macOS_64bit（Rosetta 2） | release-macos.yml |
+| aarch64-linux-android | 自前ビルド（カナディアンクロス, Android NDK） | なし | release-android.yml |
 
 Windows ARM64 はボードマネージャーが x86_64-mingw32 を選択し x64 エミュレーションで動作。
 
@@ -55,3 +56,18 @@ macOS ビルドの要点（`scripts/build-avr-gcc.sh` の `IS_DARWIN` 分岐）:
 - `MACOSX_DEPLOYMENT_TARGET`（x86_64: 10.15 / arm64: 11.0）で下位 macOS 互換
 - `strip -x` 後に全 Mach-O を ad-hoc 再署名（Apple Silicon で未署名は起動不可）
 - スモークテストで Homebrew 依存なし・署名有効・最小 OS バージョンを全数検証
+
+## Android 版の追加手順（既存リリースへの追記）
+
+macOS 版と同じ追記型。Actions → **release-android** → Run workflow で `release_tag` を指定する。
+追加先のリリースに Linux 版 avr-gcc が必要（ビルド用コンパイラと比較基準に使う）。
+
+- `avr-gcc-<ver>-<rev>-aarch64-linux-android.tar.gz` と `checksums-android.txt` /
+  `tools-fragment-android.json` が追加される。対象は arm64 / Android 7.0 (API 24) 以降。
+- アップロード前に bionic のコンテナ上で実行し、Linux 版と同じ hex が出ることを確認する。
+- `aarch64-linux-android` は arduino-cli / Arduino IDE が認識しない host 文字列。既存環境の
+  ボードマネージャーには影響せず、Android 用 IDE 側で参照する。
+- Android には `/tmp` が無いので、実行時は `TMPDIR` に書き込み可能なディレクトリを指定する。
+- Android 10 以降を対象にしたアプリは、アプリの書き込み可能領域に展開した実行ファイルを
+  起動できない。アプリへの同梱方法は IDE 側で対応する。
+- avrdude は公式の Android 版が無いため含まない。

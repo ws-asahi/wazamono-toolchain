@@ -5,6 +5,7 @@
 #   scripts/package-avr-gcc.sh build/prefix-native    x86_64-pc-linux-gnu
 #   scripts/package-avr-gcc.sh build/prefix-mingw-x64 x86_64-mingw32
 #   scripts/package-avr-gcc.sh build/prefix-native    arm64-apple-darwin   # macOS ランナー上
+#   scripts/package-avr-gcc.sh build/prefix-android-arm64 aarch64-linux-android
 #
 # アーカイブ規約:
 #   - 最上位フォルダ1階層（IDEが展開時に剥がす）: avr-gcc-<ver>-<rev>/

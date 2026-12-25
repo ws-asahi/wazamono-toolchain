@@ -5,10 +5,13 @@
 #   scripts/build-avr-gcc.sh native          # 実行ホスト向けネイティブビルド
 #   scripts/build-avr-gcc.sh mingw-x64       # Linux上でWindows x64向けカナディアンクロス
 #                                            # (事前に native が同一マシンで完了していること)
+#   scripts/build-avr-gcc.sh android-arm64   # Linux上でAndroid arm64向けカナディアンクロス
+#                                            # (ANDROID_NDK_HOME が必要。native は同上)
 #
 # native は Linux と macOS (Intel / Apple Silicon) の両方で動く。macOS 固有の
 # 配慮(Bash 3.2、libzstd 非依存、デプロイメントターゲット、strip/署名)は
 # 下の IS_DARWIN 分岐に集約してあり、Linux/mingw の生成物には影響しない。
+# Android 固有の配慮も同様に android-arm64 の分岐に集約してある。
 #
 # configureフラグは ZakKemble/avr-gcc-build の既知動作構成に準拠。
 # 特に --enable-plugin は必須（欠けると liblto_plugin が生成されず、
@@ -18,7 +21,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source versions.env
 
-MODE=${1:?usage: build-avr-gcc.sh <native|mingw-x64>}
+MODE=${1:?usage: build-avr-gcc.sh <native|mingw-x64|android-arm64>}
 ROOT=$PWD
 DL=$ROOT/build/dl
 SRC=$ROOT/build/src
@@ -60,6 +63,31 @@ case $MODE in
     NATIVE_PREFIX=$ROOT/build/prefix-native
     [ -x "$NATIVE_PREFIX/bin/avr-gcc" ] || { echo "ERROR: run 'native' first (needs same-version avr-gcc on build host)"; exit 1; }
     export PATH=$NATIVE_PREFIX/bin:$PATH
+    ;;
+  android-arm64)
+    HOST_TRIPLET=aarch64-linux-android
+    PREFIX=$ROOT/build/prefix-android-arm64
+    NATIVE_PREFIX=$ROOT/build/prefix-native
+    [ -x "$NATIVE_PREFIX/bin/avr-gcc" ] || { echo "ERROR: run 'native' first (needs same-version avr-gcc on build host)"; exit 1; }
+    export PATH=$NATIVE_PREFIX/bin:$PATH
+    : "${ANDROID_API:=24}"                        # 対応下限: Android 7.0
+    NDK_BIN=${ANDROID_NDK_HOME:?android-arm64 needs ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+    export CC=$NDK_BIN/${HOST_TRIPLET}${ANDROID_API}-clang
+    export CXX=$CC++
+    [ -x "$CC" ] || { echo "ERROR: $CC not found"; exit 1; }
+    export AR=$NDK_BIN/llvm-ar RANLIB=$NDK_BIN/llvm-ranlib NM=$NDK_BIN/llvm-nm
+    export LD=$NDK_BIN/ld.lld STRIP=$NDK_BIN/llvm-strip
+    export OBJDUMP=$NDK_BIN/llvm-objdump OBJCOPY=$NDK_BIN/llvm-objcopy READELF=$NDK_BIN/llvm-readelf
+    # bionic は pthread / rt を libc に含み、単独のライブラリを持たない。
+    # -lpthread / -lrt を渡す configure・Makefile のために空のアーカイブを置く。
+    ANDROID_STUBS=$ROOT/build/android-stubs
+    mkdir -p "$ANDROID_STUBS"
+    for l in pthread rt; do rm -f "$ANDROID_STUBS/lib$l.a"; "$AR" rcs "$ANDROID_STUBS/lib$l.a"; done
+    # libc++ は静的リンク(libc++_shared.so の同梱を不要にする)。
+    # max-page-size は 16KB ページの端末(Android 15 以降)で必須。
+    export LDFLAGS="-static-libstdc++ -Wl,-z,max-page-size=16384 -L$ANDROID_STUBS"
+    # ビルドマシンのライブラリ(libzstd など)を pkg-config が拾うのを防ぐ
+    export PKG_CONFIG_LIBDIR=/nonexistent
     ;;
   *) echo "unknown mode: $MODE"; exit 1;;
 esac
@@ -158,6 +186,13 @@ OPTS_GCC=(
 # (d) の対象外であり、どの Mac にも存在する。
 [ "$IS_DARWIN" = 1 ] && OPTS_GCC+=(--with-system-zlib)
 
+# Android: PIE 以外の実行ファイルは起動を拒否される。GCC は既定で自身を
+# -no-pie でリンクするため、明示的に PIE にする。
+if [ "$MODE" = android-arm64 ]; then
+  OPTS_BINUTILS+=(--without-zstd --disable-gprofng)
+  OPTS_GCC+=(--enable-host-pie)
+fi
+
 # ---------- 1. binutils ----------
 # mingwホスト: binutilsには --enable-win32-utf8-manifest 相当が無いので、
 # GCCソース同梱の winnt-utf8.manifest(GCC実行ファイルに入るものと同一)を
@@ -172,7 +207,7 @@ OPTS_GCC=(
 # するため実行ファイルには埋め込まれ、libtoolの静的アーカイブ作成
 # ではリンカフラグとして無視される(両方向とも検証済み)。
 BINUTILS_LDFLAGS_ARG=()
-if [ -n "$HOST_TRIPLET" ]; then
+if [ "$MODE" = mingw-x64 ]; then
   MANIFEST_SRC="$SRC/gcc-${GCC_VERSION}/gcc/config/i386/winnt-utf8.manifest"
   [ -f "$MANIFEST_SRC" ] || { echo "FAIL: $MANIFEST_SRC not found"; exit 1; }
   MANIFEST_OBJ="$ROOT/build/utf8-manifest-$MODE.o"
@@ -225,17 +260,19 @@ else
 fi
 
 # ---------- 4. strip host binaries ----------
-STRIP=(strip)
-[ -n "$HOST_TRIPLET" ] && STRIP=("${HOST_TRIPLET}-strip")
+# 変数名は STRIP にしない(android-arm64 で export 済みの STRIP と衝突する)
+STRIP_CMD=(strip)
+[ -n "$HOST_TRIPLET" ] && STRIP_CMD=("${HOST_TRIPLET}-strip")
+[ "$MODE" = android-arm64 ] && STRIP_CMD=("$NDK_BIN/llvm-strip")
 if [ "$IS_DARWIN" = 1 ]; then
   # macOS の strip は引数なしだと全シンボル削除を試み、liblto_plugin 等の
   # 動的ライブラリでは失敗する(|| true で握り潰されて未 strip のまま残る)。
   # -x (ローカルシンボルのみ削除) なら実行ファイル/ライブラリ両方に安全。
-  STRIP=(strip -x)
+  STRIP_CMD=(strip -x)
 fi
 find "$PREFIX/bin" "$PREFIX/libexec" -type f \
   \( -perm -u+x -o -name '*.exe' -o -name '*.dll' \) 2>/dev/null | while read -r f; do
-  "${STRIP[@]}" "$f" 2>/dev/null || true
+  "${STRIP_CMD[@]}" "$f" 2>/dev/null || true
   if [ "$IS_DARWIN" = 1 ]; then
     # Apple Silicon では未署名の Mach-O は起動を拒否される(SIGKILL)。strip で
     # リンカ付与の ad-hoc 署名が無効化され得るため、Mach-O だけ再署名する。
@@ -252,7 +289,7 @@ done
 # (a0) mingwホスト: ホットパスの全実行ファイルにUTF-8マニフェストが
 #      入っていること（コードページ混在=wazamono1問題系の再発検知）。
 #      gcc系はconfigure既定(PR108865)、binutils系は上の自前注入による。
-if [ -n "$HOST_TRIPLET" ]; then
+if [ "$MODE" = mingw-x64 ]; then
   for exe in "$PREFIX"/bin/avr-gcc.exe \
              "$PREFIX"/bin/avr-g++.exe \
              "$PREFIX"/libexec/gcc/avr/${GCC_VERSION}/cc1.exe \
@@ -319,6 +356,28 @@ if [ "$IS_DARWIN" = 1 ]; then
   [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] \
     || { echo "FAIL: avr-gcc minos=$minos, expected $MACOSX_DEPLOYMENT_TARGET"; exit 1; }
   echo "OK: Darwin portability (no Homebrew deps, signed, minos=$minos)"
+fi
+
+# (e) Android: 全 ELF の検証
+#     - AArch64 の PIE / 共有オブジェクトであること
+#     - 依存が Android 標準の libc / libm / libdl だけであること
+#     - LOAD セグメントが 16KB 境界に揃っていること
+if [ "$MODE" = android-arm64 ]; then
+  n=0
+  while read -r f; do
+    [ "$(head -c4 "$f" | tail -c3)" = ELF ] || continue
+    h=$("$READELF" -hdlW "$f")
+    grep -q 'Machine:.*AArch64' <<< "$h" || { echo "FAIL: $f is not AArch64"; exit 1; }
+    grep -q 'Type:.*DYN' <<< "$h" || { echo "FAIL: $f is not PIE"; exit 1; }
+    bad=$(grep NEEDED <<< "$h" | grep -vE '\[lib(c|m|dl)\.so\]' || true)
+    [ -z "$bad" ] || { echo "FAIL: $f has non-system dependencies: $bad"; exit 1; }
+    if awk '$1=="LOAD" && $NF!="0x4000"{e=1} END{exit !e}' <<< "$h"; then
+      echo "FAIL: $f is not 16KB page aligned"; exit 1
+    fi
+    n=$((n+1))
+  done < <(find "$PREFIX/bin" "$PREFIX/avr/bin" "$PREFIX/libexec" -type f -perm -u+x)
+  [ "$n" -gt 20 ] || { echo "FAIL: only $n ELF files checked"; exit 1; }
+  echo "OK: Android portability ($n ELF files, API $ANDROID_API)"
 fi
 
 echo "DONE: $MODE -> $PREFIX"
